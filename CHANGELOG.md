@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.0.3 — Safe manual pull
+
+- Explicit fast-forward updates for one or all repositories, including paused entries.
+- Reject dirty worktrees, wrong branches, divergent histories and in-progress Git operations.
+- No unattended pull yet.
+
 ## 0.0.2.1 — Manual verification
 
 - Verify one or all repositories, including paused entries, without resuming automatic monitoring.
