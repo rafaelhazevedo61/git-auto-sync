@@ -18,8 +18,8 @@ def launch() -> None:
     ctk.set_default_color_theme("blue")
     app = ctk.CTk()
     app.title(f"Git Auto Sync · {__version__}")
-    app.geometry("940x660")
-    app.minsize(760, 540)
+    app.geometry("1100x660")
+    app.minsize(900, 540)
     store = RepositoryStore()
     pool = ThreadPoolExecutor(max_workers=4)
     pending = {}
@@ -61,11 +61,14 @@ def launch() -> None:
             text, stamp = snapshots.get(entry.id, ("Aguardando verificação", "—"))
             if not entry.enabled:
                 text = "Monitoramento pausado · " + text
-            elif entry.id in pending:
+            if entry.id in pending:
                 text = "Verificando… · " + text
             text += f" | Última: {stamp}"
             tone = "#94a3b8" if not entry.enabled else "#6ee7b7" if text.startswith("Atualizado") else "#facc15"
             ctk.CTkLabel(details, text=text, text_color=tone, anchor="w").pack(fill="x", pady=(4, 0))
+            ctk.CTkButton(row, text="Verificar agora", width=110,
+                          state="disabled" if entry.id in pending else "normal",
+                          command=lambda e=entry: verify_one(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Configurar", width=90, command=lambda e=entry: configure(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Pausar" if entry.enabled else "Retomar", width=85, command=lambda e=entry: toggle(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Remover", width=96, fg_color="#81464b", hover_color="#a5545c", command=lambda rid=entry.id: remove(rid)).pack(side="right", padx=16)
@@ -97,6 +100,21 @@ def launch() -> None:
             area.insert("end", f"{stamp} · {message}\n")
         area.configure(state="disabled")
 
+    def submit(entry):
+        if entry.id in pending:
+            return False
+        pending[entry.id] = (entry, pool.submit(remote_status, entry.path, entry.branch))
+        return True
+
+    def verify_one(entry):
+        if submit(entry):
+            refresh()
+
+    def verify_all():
+        for entry in store.list():
+            submit(entry)
+        refresh()
+
     def poll():
         entries = {entry.id: entry for entry in store.list()}
         changed = False
@@ -117,8 +135,7 @@ def launch() -> None:
             changed = True
         for rid, entry in entries.items():
             if entry.enabled and rid not in pending and time.monotonic() >= due.get(rid, 0):
-                pending[rid] = (entry, pool.submit(remote_status, entry.path, entry.branch))
-                changed = True
+                changed = submit(entry) or changed
         if changed:
             refresh()
         app.after(500, poll)
@@ -147,7 +164,7 @@ def launch() -> None:
         refresh()
 
     ctk.CTkButton(form, text="Adicionar", width=95, command=add).pack(side="left", padx=(5, 12))
-    ctk.CTkButton(app, text="Atualizar painel", command=refresh, height=40).pack(pady=(0, 18))
+    ctk.CTkButton(app, text="Verificar todos", command=verify_all, height=40).pack(pady=(0, 18))
     ctk.CTkButton(app, text="Histórico", command=history).pack(pady=(0, 12))
     def close():
         pool.shutdown(wait=False, cancel_futures=True)

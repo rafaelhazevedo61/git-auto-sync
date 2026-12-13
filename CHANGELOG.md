@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.0.2.1 — Manual verification
+
+- Verify one or all repositories, including paused entries, without resuming automatic monitoring.
+- Reuse the background worker and prevent overlapping checks per repository.
+
 ## 0.0.2 — Remote monitoring
 
 - Background fetch of origin target branch, ahead/behind status, configurable intervals and pause.
