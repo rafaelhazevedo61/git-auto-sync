@@ -60,13 +60,21 @@ def launch() -> None:
             ctk.CTkLabel(details, text=entry.name, anchor="w", font=ctk.CTkFont(size=18, weight="bold")).pack(fill="x")
             ctk.CTkLabel(details, text=f"{entry.path}  ·  alvo: {entry.branch}", text_color="#94a3b8", anchor="w").pack(fill="x")
             text, stamp = snapshots.get(entry.id, ("Aguardando verificação", "—"))
-            if not entry.enabled:
-                text = "Monitoramento pausado · " + text
+            mode = "Monitoramento ativo" if entry.enabled else "Monitoramento pausado"
             if entry.id in pending:
-                text = ("Atualizando… · " if entry.id in pulling else "Verificando… · ") + text
-            text += f" | Última: {stamp}"
-            tone = "#94a3b8" if not entry.enabled else "#6ee7b7" if text.startswith("Atualizado") else "#facc15"
-            ctk.CTkLabel(details, text=text, text_color=tone, anchor="w").pack(fill="x", pady=(4, 0))
+                mode += " · Operação em andamento"
+            ctk.CTkLabel(details, text=mode, text_color="#94a3b8", anchor="w").pack(fill="x")
+            if text.startswith(("Erro", "Pull bloqueado", "Divergente", "Branch diferente")):
+                tone = "#f87171"
+            elif "Alterações locais pendentes" in text:
+                tone = "#fb923c"
+            elif "commit(s) pendente(s)" in text or "à frente" in text:
+                tone = "#facc15"
+            elif text.startswith("Atualizado"):
+                tone = "#6ee7b7"
+            else:
+                tone = "#94a3b8"
+            ctk.CTkLabel(details, text=f"{text} | Última: {stamp}", text_color=tone, anchor="w").pack(fill="x", pady=(4, 0))
             ctk.CTkButton(row, text="Atualizar (Pull)", width=120, fg_color="#237c4b",
                           state="disabled" if entry.id in pending else "normal",
                           command=lambda e=entry: pull_one(e)).pack(side="right", padx=5)
