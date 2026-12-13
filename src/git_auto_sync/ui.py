@@ -10,7 +10,7 @@ import customtkinter as ctk
 
 from . import __version__
 from .database import RepositoryStore
-from .git_service import git_installed, inspect_repository, remote_status
+from .git_service import git_installed, inspect_repository, remote_status, safe_pull
 
 
 def launch() -> None:
@@ -18,13 +18,14 @@ def launch() -> None:
     ctk.set_default_color_theme("blue")
     app = ctk.CTk()
     app.title(f"Git Auto Sync · {__version__}")
-    app.geometry("1100x660")
+    app.geometry("1250x700")
     app.minsize(900, 540)
     store = RepositoryStore()
     pool = ThreadPoolExecutor(max_workers=4)
     pending = {}
     due = {}
     snapshots = {}
+    pulling = set()
 
     header = ctk.CTkFrame(app, fg_color="transparent")
     header.pack(fill="x", padx=28, pady=(24, 12))
@@ -62,16 +63,19 @@ def launch() -> None:
             if not entry.enabled:
                 text = "Monitoramento pausado · " + text
             if entry.id in pending:
-                text = "Verificando… · " + text
+                text = ("Atualizando… · " if entry.id in pulling else "Verificando… · ") + text
             text += f" | Última: {stamp}"
             tone = "#94a3b8" if not entry.enabled else "#6ee7b7" if text.startswith("Atualizado") else "#facc15"
             ctk.CTkLabel(details, text=text, text_color=tone, anchor="w").pack(fill="x", pady=(4, 0))
+            ctk.CTkButton(row, text="Atualizar (Pull)", width=120, fg_color="#237c4b",
+                          state="disabled" if entry.id in pending else "normal",
+                          command=lambda e=entry: pull_one(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Verificar agora", width=110,
                           state="disabled" if entry.id in pending else "normal",
                           command=lambda e=entry: verify_one(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Configurar", width=90, command=lambda e=entry: configure(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Pausar" if entry.enabled else "Retomar", width=85, command=lambda e=entry: toggle(e)).pack(side="right", padx=5)
-            ctk.CTkButton(row, text="Remover", width=96, fg_color="#81464b", hover_color="#a5545c", command=lambda rid=entry.id: remove(rid)).pack(side="right", padx=16)
+            ctk.CTkButton(row, text="Remover", width=96, fg_color="#81464b", hover_color="#a5545c", state="disabled" if entry.id in pending else "normal", command=lambda rid=entry.id: remove(rid)).pack(side="right", padx=16)
 
     def toggle(entry):
         store.configure(entry.id, not entry.enabled, entry.interval_seconds)
@@ -100,10 +104,12 @@ def launch() -> None:
             area.insert("end", f"{stamp} · {message}\n")
         area.configure(state="disabled")
 
-    def submit(entry):
+    def submit(entry, pull=False):
         if entry.id in pending:
             return False
-        pending[entry.id] = (entry, pool.submit(remote_status, entry.path, entry.branch))
+        pending[entry.id] = (entry, pool.submit(safe_pull if pull else remote_status, entry.path, entry.branch))
+        if pull:
+            pulling.add(entry.id)
         return True
 
     def verify_one(entry):
@@ -115,6 +121,16 @@ def launch() -> None:
             submit(entry)
         refresh()
 
+    def pull_one(entry):
+        if submit(entry, pull=True):
+            refresh()
+
+    def pull_all():
+        if messagebox.askyesno("Atualizar todos", "Aplicar atualizações fast-forward nos repositórios disponíveis? Os ocupados serão ignorados."):
+            for entry in store.list():
+                submit(entry, pull=True)
+            refresh()
+
     def poll():
         entries = {entry.id: entry for entry in store.list()}
         changed = False
@@ -122,13 +138,17 @@ def launch() -> None:
             if not future.done():
                 continue
             del pending[rid]
+            was_pull = rid in pulling
+            pulling.discard(rid)
             if entries.get(rid) is None or entries[rid].path != entry.path:
                 continue
             try:
                 result = future.result()
+            except ValueError as exc:
+                result = str(exc) if str(exc).startswith("Pull bloqueado:") else "Erro Git (rede, autenticação ou operação)"
             except Exception:
-                result = "Erro na verificação Git (rede, autenticação ou branch)"
-            if snapshots.get(rid, ("", ""))[0] != result:
+                result = "Erro Git (rede, autenticação ou operação)"
+            if was_pull or snapshots.get(rid, ("", ""))[0] != result:
                 store.log(entry.name + ": " + result, rid)
             snapshots[rid] = (result, datetime.now().strftime("%H:%M:%S"))
             due[rid] = time.monotonic() + entries[rid].interval_seconds
@@ -164,7 +184,10 @@ def launch() -> None:
         refresh()
 
     ctk.CTkButton(form, text="Adicionar", width=95, command=add).pack(side="left", padx=(5, 12))
-    ctk.CTkButton(app, text="Verificar todos", command=verify_all, height=40).pack(pady=(0, 18))
+    actions = ctk.CTkFrame(app, fg_color="transparent")
+    actions.pack(pady=(0, 18))
+    ctk.CTkButton(actions, text="Verificar todos", command=verify_all, height=40).pack(side="left", padx=5)
+    ctk.CTkButton(actions, text="Atualizar todos", command=pull_all, height=40, fg_color="#237c4b").pack(side="left", padx=5)
     ctk.CTkButton(app, text="Histórico", command=history).pack(pady=(0, 12))
     def close():
         pool.shutdown(wait=False, cancel_futures=True)
