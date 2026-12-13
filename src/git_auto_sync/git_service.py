@@ -1,4 +1,4 @@
-"""Read-only Git inspection. Automatic pull is intentionally a later milestone."""
+"""Git inspection and explicit fast-forward updates."""
 import os
 import shutil
 import subprocess
@@ -51,3 +51,34 @@ def remote_status(path: str, branch: str) -> str:
              else f"{behind} commit(s) pendente(s)" if behind
              else f"{ahead} commit(s) à frente" if ahead else "Atualizado")
     return state + (" · Alterações locais pendentes" if info["dirty"] else " · Área limpa")
+
+
+def safe_pull(path: str, branch: str = "main") -> str:
+    def guard():
+        info = inspect_repository(path)
+        if info["branch"] != branch:
+            raise ValueError("Pull bloqueado: branch ativa diferente de " + branch)
+        if info["dirty"] or _git(path, "status", "--porcelain", "--untracked-files=all", "--ignore-submodules=none"):
+            raise ValueError("Pull bloqueado: alterações locais pendentes")
+        for marker in ("MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "rebase-merge", "rebase-apply", "sequencer"):
+            marker_path = Path(_git(path, "rev-parse", "--git-path", marker))
+            if not marker_path.is_absolute():
+                marker_path = Path(path) / marker_path
+            if marker_path.exists():
+                raise ValueError("Pull bloqueado: operação Git em andamento")
+    guard()
+    _git(path, "check-ref-format", "refs/heads/" + branch)
+    remote_ref = "refs/remotes/origin/" + branch
+    _git(path, "fetch", "--no-tags", "--no-recurse-submodules", "--no-auto-maintenance",
+         "origin", "+refs/heads/" + branch + ":" + remote_ref)
+    target = _git(path, "rev-parse", remote_ref)
+    guard()
+    ahead, behind = map(int, _git(path, "rev-list", "--left-right", "--count",
+                                  "HEAD..." + target).split())
+    if ahead and behind:
+        raise ValueError("Pull bloqueado: histórico divergente")
+    if not behind:
+        return "Atualizado · Sem novidades" if not ahead else f"{ahead} commit(s) à frente · Sem pull"
+    _git(path, "-c", "merge.autostash=false", "-c", "submodule.recurse=false",
+         "merge", "--ff-only", "--no-autostash", target)
+    return f"Atualizado · Pull concluído ({behind} commit(s))"
