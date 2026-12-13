@@ -73,6 +73,6 @@ class RepositoryStore:
             conn.execute("UPDATE repositories SET enabled=?, interval_seconds=? WHERE id=?",
                          (int(enabled), validate_interval(interval_seconds), repository_id))
 
-    def history(self) -> list[tuple]:
+    def history(self) -> "list[tuple]":
         with self._connect() as conn:
             return conn.execute("SELECT created_at,message FROM activity ORDER BY id DESC LIMIT 100").fetchall()
