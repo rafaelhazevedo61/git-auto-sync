@@ -1,5 +1,8 @@
 """Desktop foundation: repository management and local Git inspection."""
 import sqlite3
+import time
+from datetime import datetime
+from concurrent.futures import ThreadPoolExecutor
 import tkinter as tk
 from tkinter import filedialog, messagebox
 
@@ -7,7 +10,7 @@ import customtkinter as ctk
 
 from . import __version__
 from .database import RepositoryStore
-from .git_service import git_installed, inspect_repository
+from .git_service import git_installed, inspect_repository, remote_status
 
 
 def launch() -> None:
@@ -18,6 +21,10 @@ def launch() -> None:
     app.geometry("940x660")
     app.minsize(760, 540)
     store = RepositoryStore()
+    pool = ThreadPoolExecutor(max_workers=4)
+    pending = {}
+    due = {}
+    snapshots = {}
 
     header = ctk.CTkFrame(app, fg_color="transparent")
     header.pack(fill="x", padx=28, pady=(24, 12))
@@ -51,24 +58,84 @@ def launch() -> None:
             details.pack(side="left", fill="both", expand=True, padx=18, pady=12)
             ctk.CTkLabel(details, text=entry.name, anchor="w", font=ctk.CTkFont(size=18, weight="bold")).pack(fill="x")
             ctk.CTkLabel(details, text=f"{entry.path}  ·  alvo: {entry.branch}", text_color="#94a3b8", anchor="w").pack(fill="x")
-            try:
-                info = inspect_repository(entry.path) if git_installed() else None
-                text = f"Branch local: {info['branch']}  ·  {'Alterações locais pendentes' if info['dirty'] else 'Área de trabalho limpa'}" if info else "Instale Git para inspecionar"
-                tone = "#facc15" if info and info["dirty"] else "#6ee7b7"
-            except (ValueError, OSError) as exc:
-                text, tone = str(exc), "#fca5a5"
+            text, stamp = snapshots.get(entry.id, ("Aguardando verificação", "—"))
+            if not entry.enabled:
+                text = "Monitoramento pausado · " + text
+            elif entry.id in pending:
+                text = "Verificando… · " + text
+            text += f" | Última: {stamp}"
+            tone = "#94a3b8" if not entry.enabled else "#6ee7b7" if text.startswith("Atualizado") else "#facc15"
             ctk.CTkLabel(details, text=text, text_color=tone, anchor="w").pack(fill="x", pady=(4, 0))
+            ctk.CTkButton(row, text="Configurar", width=90, command=lambda e=entry: configure(e)).pack(side="right", padx=5)
+            ctk.CTkButton(row, text="Pausar" if entry.enabled else "Retomar", width=85, command=lambda e=entry: toggle(e)).pack(side="right", padx=5)
             ctk.CTkButton(row, text="Remover", width=96, fg_color="#81464b", hover_color="#a5545c", command=lambda rid=entry.id: remove(rid)).pack(side="right", padx=16)
+
+    def toggle(entry):
+        store.configure(entry.id, not entry.enabled, entry.interval_seconds)
+        due[entry.id] = 0
+        refresh()
+
+    def configure(entry):
+        value = ctk.CTkInputDialog(text="Intervalo em segundos (10–3600)", title="Monitoramento").get_input()
+        if value is None:
+            return
+        try:
+            store.configure(entry.id, entry.enabled, int(value))
+        except ValueError as exc:
+            messagebox.showerror("Intervalo inválido", str(exc))
+            return
+        due[entry.id] = 0
+        refresh()
+
+    def history():
+        window = ctk.CTkToplevel(app)
+        window.title("Histórico de atividades (UTC)")
+        window.geometry("720x480")
+        area = ctk.CTkTextbox(window)
+        area.pack(fill="both", expand=True, padx=12, pady=12)
+        for stamp, message in store.history():
+            area.insert("end", f"{stamp} · {message}\n")
+        area.configure(state="disabled")
+
+    def poll():
+        entries = {entry.id: entry for entry in store.list()}
+        changed = False
+        for rid, (entry, future) in list(pending.items()):
+            if not future.done():
+                continue
+            del pending[rid]
+            if entries.get(rid) is None or entries[rid].path != entry.path:
+                continue
+            try:
+                result = future.result()
+            except Exception:
+                result = "Erro na verificação Git (rede, autenticação ou branch)"
+            if snapshots.get(rid, ("", ""))[0] != result:
+                store.log(entry.name + ": " + result, rid)
+            snapshots[rid] = (result, datetime.now().strftime("%H:%M:%S"))
+            due[rid] = time.monotonic() + entries[rid].interval_seconds
+            changed = True
+        for rid, entry in entries.items():
+            if entry.enabled and rid not in pending and time.monotonic() >= due.get(rid, 0):
+                pending[rid] = (entry, pool.submit(remote_status, entry.path, entry.branch))
+                changed = True
+        if changed:
+            refresh()
+        app.after(500, poll)
 
     def remove(repository_id: int) -> None:
         if messagebox.askyesno("Remover", "Remover este cadastro? Nenhum arquivo do projeto será apagado."):
             store.remove(repository_id)
+            snapshots.pop(repository_id, None)
+            due.pop(repository_id, None)
             refresh()
 
     def add() -> None:
         try:
             if not git_installed():
                 raise ValueError("Instale o Git e reinicie o aplicativo.")
+            if not path_var.get().strip():
+                raise ValueError("Selecione uma pasta.")
             info = inspect_repository(path_var.get())
             if info["branch"] == "(detached HEAD)":
                 raise ValueError("Selecione um repositório com branch ativa.")
@@ -81,5 +148,11 @@ def launch() -> None:
 
     ctk.CTkButton(form, text="Adicionar", width=95, command=add).pack(side="left", padx=(5, 12))
     ctk.CTkButton(app, text="Atualizar painel", command=refresh, height=40).pack(pady=(0, 18))
+    ctk.CTkButton(app, text="Histórico", command=history).pack(pady=(0, 12))
+    def close():
+        pool.shutdown(wait=False, cancel_futures=True)
+        app.destroy()
+    app.protocol("WM_DELETE_WINDOW", close)
     refresh()
+    app.after(100, poll)
     app.mainloop()
